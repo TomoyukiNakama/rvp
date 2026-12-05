@@ -15,7 +15,7 @@ Spec and roadmap: `SPEC.md` (Japanese). Phases are listed in SPEC §6; keep SPEC
 - `cargo test` does **not** rebuild `target/debug/rvp`; run `cargo build` before launching the app.
 - Keep manual runs out of the real config/state: `XDG_CONFIG_HOME=$TMPDIR/xdg/config XDG_STATE_HOME=$TMPDIR/xdg/state`.
   `RVP_DEBUG_PLAYLIST=1` starts with the playlist panel open, `RVP_DEBUG_SPEED=2` at 2× (for screenshots).
-  `RVP_DEBUG_POPUP=speed|tracks|language` opens that menu once at startup; `RVP_DEBUG_LANG=<tag>` overrides the UI language (not saved).
+  `RVP_DEBUG_POPUP=speed|tracks|language` opens that menu once at startup (`context` / `context-playlist` = synthetic right-click on the video / first playlist row); `RVP_DEBUG_LANG=<tag>` overrides the UI language (not saved).
   `RVP_DEBUG_ABOUT=license|software|<component name>` opens the about dialog (that tab / that component's details).
 - Clicks can't be screenshotted: test interactive widgets headlessly with synthetic `RawInput` events through
   `Context::run_ui` (see `ui::playlist_panel::tests`; install the Phosphor font and clear `textures_delta`).
@@ -87,9 +87,17 @@ Spec and roadmap: `SPEC.md` (Japanese). Phases are listed in SPEC §6; keep SPEC
 - `diag.rs` — every run logs (`warn,rvp=debug`; `RUST_LOG` overrides) to stderr and `<state dir>/rvp.log`
   (`~/.local/state/rvp/`, Flatpak `~/.var/app/<id>/.local/state/rvp/`; previous runs `rvp.log.1..3`, 20 MB cap).
   Panic hook logs a backtrace. Watchdog thread: if no UI pass for 2 s it requests a repaint; no pass 5 s later =
-  stall → logs `set_state` summary + stacks of registered threads (main, rvp-dnd) captured via SIGUSR2.
+  stall → logs `set_state` summary + stacks of registered threads (main, rvp-dnd) captured via SIGUSR2, and
+  (diagnostic) `wayland_dnd::kick_surface` commits winit's `wl_surface` with our own frame callback, logging the answer.
+  Freezes (GNOME 50 + NVIDIA, logs `rvp-freeze-2026-11-23.log` / `-12-05.log` in the Flatpak state dir): the
+  compositor withheld frame callbacks for minutes–hours (our callbacks were answered in one late burst), and stock
+  winit never emits `RedrawRequested` while one is pending → no frame, not even to close. Fix: **patched winit**
+  in `third_party/winit-0.30.13` (`[patch.crates-io]`; see its `RVP-PATCH.md`): redraw anyway after 1 s, then ≤ 1/s.
   App logs drops, dialog results, keys/clicks, window state changes, playback end. Release builds keep line tables
   (Flatpak: `strip: false`, `no-debuginfo: true`) so those backtraces are readable.
+- Right-click menus: `ui/context_menu.rs` (`menu` = generic; video background, playlist rows via `file_menu`). "Resize to video" = `App::resize_to_video`
+  (display size ÷ pixels_per_point, capped at 90% of the monitor). `reveal.rs` = show in file manager
+  via `gdbus` → `FileManager1.ShowItems` (Flatpak: `--talk-name=org.freedesktop.FileManager1`), fallback `xdg-open <dir>`.
 - `fonts.rs` — UI font per language via `fc-match sans-serif:lang=<lang>` (+ Japanese CJK fallback for non-CJK
   languages), re-installed on language switch; Phosphor icon font (`ui::widgets::icon_font`).
   Pan-CJK families (Noto Sans CJK / Source Han) are forced to the language's region face (`fc_match_lang`):
@@ -98,6 +106,9 @@ Spec and roadmap: `SPEC.md` (Japanese). Phases are listed in SPEC §6; keep SPEC
 ## Windowing gotchas (Wayland)
 - winit 0.30 has no Wayland drag-and-drop: `wayland_dnd.rs` joins winit's `wl_display` (`Backend::from_foreign_display`)
   with its own queue/thread and `wl_data_device`, reads `text/uri-list` on drop. X11 drops still come via egui.
+  Drag *out* (playlist row past the window edge → `PlaylistAction::DragOut`): `start_drag_out` creates a `wl_data_source`
+  (`text/uri-list` + plain path, action Copy) and `start_drag`s with the last button-press serial from our own
+  `wl_pointer`; our own drag is refused as a drop target (`DRAGGING_OUT`). Then egui's drag is cleared + release injected.
   Forcing X11 instead is not an option on NVIDIA: the X11 Vulkan surface has no transparent alpha mode (no rounded corners).
 - `StartDrag`/`BeginResize` hand the pointer to the compositor, which swallows the button release; `raw_input_hook`
   injects a release next frame (`inject_release`), otherwise egui keeps the drag "active" and the next drag fails.

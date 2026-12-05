@@ -5,26 +5,42 @@
 //! clipboard), create our own `wl_data_device` on a private event queue, and
 //! dispatch it on a background thread. Dropped `text/uri-list` payloads are
 //! turned into paths and sent to the app.
+//!
+//! Dragging a playlist row out of the window ([`start_drag_out`]) makes rvp a drag
+//! source: a `wl_data_source` offering `text/uri-list` (+ the plain path), started with
+//! the serial of the pointer press that began the drag (tracked by our own
+//! `wl_pointer`, which receives the same events as winit's).
+//!
+//! The same connection is used for a stall diagnostic ([`kick_surface`]): the watchdog
+//! commits the window's surface with a frame callback of our own and the answer is
+//! logged. (On GNOME 50 + NVIDIA the compositor was seen withholding all frame
+//! callbacks for hours; the fix is the patched winit in third_party/.)
 
 use std::ffi::{OsString, c_void};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::Context as _;
 use crossbeam_channel::Sender;
-use wayland_backend::client::Backend;
+use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
+use wayland_client::protocol::wl_data_source::{self, WlDataSource};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 
 const URI_LIST: &str = "text/uri-list";
+const TEXT_PLAIN: &str = "text/plain;charset=utf-8";
 
 pub enum DndEvent {
     /// A drag carrying files entered (`true`) or left (`false`) the window.
@@ -49,26 +65,110 @@ impl State {
 #[derive(Default)]
 struct OfferMimes(Mutex<Vec<String>>);
 
-/// Starts listening for drops. `display` is winit's `wl_display`.
+/// Shared with the UI and watchdog threads (proxies are thread-safe).
+struct Shared {
+    conn: Connection,
+    qh: QueueHandle<State>,
+    manager: WlDataDeviceManager,
+    device: WlDataDevice,
+    /// The main window's surface (stall recovery, drag origin).
+    surface: Option<WlSurface>,
+}
+
+static SHARED: OnceLock<Shared> = OnceLock::new();
+/// Serial of the last pointer button press (needed to start a drag).
+static PRESS_SERIAL: AtomicU32 = AtomicU32::new(0);
+static PRESSED: AtomicBool = AtomicBool::new(false);
+/// Our own drag is in progress: don't accept it as a drop onto ourselves.
+static DRAGGING_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Starts a system drag of `paths` (Wayland only, while the pointer button is still
+/// held). Returns `false` if not possible; the caller then keeps its own drag.
+pub fn start_drag_out(paths: &[PathBuf]) -> bool {
+    let Some(sh) = SHARED.get() else { return false };
+    let Some(surface) = &sh.surface else { return false };
+    if !PRESSED.load(Ordering::Relaxed) || paths.is_empty() {
+        return false;
+    }
+    let uris: String = paths.iter().map(|p| crate::reveal::file_uri(p) + "\r\n").collect();
+    let plain = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+    let source = sh.manager.create_data_source(&sh.qh, SourceData { uris, plain });
+    source.offer(URI_LIST.into());
+    source.offer(TEXT_PLAIN.into());
+    if sh.manager.version() >= 3 {
+        source.set_actions(DndAction::Copy);
+    }
+    DRAGGING_OUT.store(true, Ordering::Relaxed);
+    sh.device.start_drag(Some(&source), surface, None, PRESS_SERIAL.load(Ordering::Relaxed));
+    if let Err(e) = sh.conn.flush() {
+        log::warn!("wayland: starting the drag failed: {e}");
+        DRAGGING_OUT.store(false, Ordering::Relaxed);
+        return false;
+    }
+    log::debug!("dnd: drag out started ({} file(s))", paths.len());
+    true
+}
+
+/// What our drag source hands out.
+struct SourceData {
+    uris: String,
+    plain: String,
+}
+/// Recovery frame callbacks sent / answered.
+static KICKS_SENT: AtomicU32 = AtomicU32::new(0);
+static KICKS_DONE: AtomicU32 = AtomicU32::new(0);
+
+/// Stall recovery: commits the window surface with a frame callback of our own.
+/// Returns `false` when not on Wayland. The answer (if any) is logged.
+pub fn kick_surface() -> bool {
+    let Some(k) = SHARED.get() else { return false };
+    let Some(surface) = &k.surface else { return false };
+    let n = KICKS_SENT.fetch_add(1, Ordering::Relaxed) + 1;
+    surface.frame(&k.qh, n);
+    surface.commit();
+    if let Err(e) = k.conn.flush() {
+        log::warn!("wayland: flushing the recovery commit failed: {e}");
+    }
+    true
+}
+
+/// Starts listening for drops. `display` is winit's `wl_display`, `surface` the main
+/// window's `wl_surface` (for [`kick_surface`]).
 ///
 /// # Safety
-/// `display` must be a valid `wl_display` that outlives the process' use of
-/// this module (true for the main window's display).
-pub unsafe fn start(display: NonNull<c_void>, tx: Sender<DndEvent>, repaint: egui::Context) -> anyhow::Result<()> {
+/// `display` must be a valid `wl_display` and `surface` a valid `wl_surface` of it, both
+/// outliving the process' use of this module (true for the main window).
+pub unsafe fn start(
+    display: NonNull<c_void>,
+    surface: Option<NonNull<c_void>>,
+    tx: Sender<DndEvent>,
+    repaint: egui::Context,
+) -> anyhow::Result<()> {
     // SAFETY: guaranteed by the caller.
     let backend = unsafe { Backend::from_foreign_display(display.as_ptr().cast()) };
     let conn = Connection::from_backend(backend);
     let (globals, mut queue) = registry_queue_init::<State>(&conn).context("wayland registry")?;
     let qh = queue.handle();
+    let surface = surface.and_then(|ptr| {
+        // SAFETY: guaranteed by the caller.
+        unsafe { ObjectId::from_ptr(WlSurface::interface(), ptr.as_ptr().cast()) }
+            .ok()
+            .and_then(|id| WlSurface::from_id(&conn, id).ok())
+    });
+    if surface.is_none() {
+        log::warn!("wayland: window surface not usable; no stall recovery or drag out");
+    }
     let manager: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).context("wl_data_device_manager")?;
     let seat: WlSeat = globals.bind(&qh, 1..=1, ()).context("wl_seat")?;
-    let _device = manager.get_data_device(&seat, &qh, ());
+    let device = manager.get_data_device(&seat, &qh, ());
+    let pointer = seat.get_pointer(&qh, ());
+    let _ = SHARED.set(Shared { conn: conn.clone(), qh: qh.clone(), manager: manager.clone(), device: device.clone(), surface });
 
     let mut state = State { tx, repaint, current: None };
     std::thread::Builder::new().name("rvp-dnd".into()).spawn(move || {
         crate::diag::register_thread("rvp-dnd");
         // Keep the protocol objects alive for the lifetime of the thread.
-        let _keep = (manager, seat, _device);
+        let _keep = (manager, seat, device, pointer);
         loop {
             if let Err(e) = queue.blocking_dispatch(&mut state) {
                 log::warn!("wayland dnd: dispatch failed: {e}");
@@ -150,7 +250,13 @@ impl Dispatch<WlDataDevice, ()> for State {
                     offer.version(),
                     offer.data::<OfferMimes>().map(|m| m.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
                 );
-                if has_uri_list(&offer) {
+                if DRAGGING_OUT.load(Ordering::Relaxed) {
+                    // Our own drag passing over the window: not a drop target.
+                    offer.accept(serial, None);
+                    if offer.version() >= 3 {
+                        offer.set_actions(DndAction::empty(), DndAction::empty());
+                    }
+                } else if has_uri_list(&offer) {
                     offer.accept(serial, Some(URI_LIST.into()));
                     if offer.version() >= 3 {
                         offer.set_actions(DndAction::Copy, DndAction::Copy);
@@ -175,7 +281,9 @@ impl Dispatch<WlDataDevice, ()> for State {
                 };
                 log::debug!("dnd: drop, reading {URI_LIST}");
                 state.send(DndEvent::Hover(false));
-                if has_uri_list(&offer) {
+                if DRAGGING_OUT.load(Ordering::Relaxed) {
+                    log::debug!("dnd: ignoring a drop of our own drag");
+                } else if has_uri_list(&offer) {
                     match read_offer(&offer, conn) {
                         Ok(text) => {
                             log::debug!("dnd: read {} bytes", text.len());
@@ -230,6 +338,64 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<WlCallback, u32> for State {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, n: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = event {
+            KICKS_DONE.fetch_add(1, Ordering::Relaxed);
+            log::warn!("wayland: compositor answered recovery frame callback #{n}");
+            state.repaint.request_repaint();
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(_: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_pointer::Event::Button { serial, state, .. } = event {
+            let pressed = matches!(state, wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed));
+            if pressed {
+                PRESS_SERIAL.store(serial, Ordering::Relaxed);
+            }
+            PRESSED.store(pressed, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, SourceData> for State {
+    fn event(
+        _: &mut Self,
+        source: &WlDataSource,
+        event: wl_data_source::Event,
+        data: &SourceData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let body = if mime_type == URI_LIST { &data.uris } else { &data.plain };
+                if let Err(e) = std::fs::File::from(fd).write_all(body.as_bytes()) {
+                    log::warn!("dnd: sending {mime_type} failed: {e}");
+                }
+                log::debug!("dnd: drag out sent {mime_type}");
+            }
+            wl_data_source::Event::Cancelled => {
+                log::debug!("dnd: drag out cancelled");
+                DRAGGING_OUT.store(false, Ordering::Relaxed);
+                source.destroy();
+            }
+            wl_data_source::Event::DndFinished => {
+                log::debug!("dnd: drag out finished");
+                DRAGGING_OUT.store(false, Ordering::Relaxed);
+                source.destroy();
+            }
+            wl_data_source::Event::DndDropPerformed => {
+                // v3+: the target has the data or will ask for it; `DndFinished` follows.
+                DRAGGING_OUT.store(false, Ordering::Relaxed);
+            }
+            _ => {}
+        }
     }
 }
 

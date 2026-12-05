@@ -26,6 +26,8 @@ Switch subtitle and audio tracks from the menu or with `S` / `A`. SRT / ASS / We
 ### Playlist
 
 Open a folder to play all of its videos. Repeat (one / all), shuffle, drag to reorder, and save as M3U8.
+Right-click an entry to show it in the file manager or copy its path; drag an entry out of the window to drop the file
+into another app (Wayland).
 
 ![Playlist panel](docs/images/en-playlist.webp)
 
@@ -105,6 +107,7 @@ all files (needed for folders and automatic subtitle detection) but writes only 
 | V / S / A | Show/hide subtitles / next subtitle track / next audio track |
 | Z / X | Subtitles 0.1 s earlier / later |
 | F, double-click, Esc | Full screen / exit full screen |
+| Right-click | Menu (resize window to video resolution, show in file manager, copy path) |
 | F1 | About rvp (licences and third-party software) |
 | O / Shift+O | Open file / open folder |
 | Ctrl+S | Save playlist |

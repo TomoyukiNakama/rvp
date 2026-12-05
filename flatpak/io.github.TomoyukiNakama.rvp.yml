@@ -30,6 +30,8 @@ finish-args:
   # other videos of a folder and looks for subtitle files next to the video. Writing (saving
   # a playlist) goes through the file chooser portal.
   - --filesystem=host:ro
+  # "Show in file manager" (right-click menu) selects the file via FileManager1.ShowItems.
+  - --talk-name=org.freedesktop.FileManager1
 
 modules:
   - name: rvp

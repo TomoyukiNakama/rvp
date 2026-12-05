@@ -83,6 +83,12 @@ empty-hint = O로 파일, Shift+O로 폴더를 열 수 있습니다
 drop-append = 놓아서 재생 목록에 추가
 drop-play = 놓아서 재생
 
+## Right-click menu
+
+menu-resize-to-video = 동영상 해상도에 맞게 창 크기 조정
+menu-show-in-file-manager = 파일 관리자에서 보기
+menu-copy-path = 경로 복사
+
 ## File dialogs
 
 dialog-open-media = 파일 열기
@@ -99,6 +105,10 @@ dialog-filter-all = 모든 파일
 
 osd-play = 재생
 osd-pause = 일시 정지
+osd-path-copied = 경로를 복사했습니다
+# $width × $height in pixels
+osd-window-video-size = 창: { $width }×{ $height } (동영상 해상도)
+osd-window-video-size-capped = 창: { $width }×{ $height } (화면에 맞게 축소)
 osd-seek = { $sign }{ $value }초
 osd-muted = 음소거
 osd-speed = 속도 { $speed }

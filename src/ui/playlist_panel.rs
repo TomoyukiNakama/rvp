@@ -8,10 +8,12 @@ use egui::{
 };
 use egui_phosphor::regular as icon;
 
+use super::context_menu::FileAction;
 use super::widgets::{icon_button, icon_button_ex, icon_font};
 use crate::playlist::Repeat;
 use crate::theme::{color, panel_shadow, size};
 
+#[derive(Debug)]
 pub enum PlaylistAction {
     Play(usize),
     Remove(usize),
@@ -21,6 +23,10 @@ pub enum PlaylistAction {
     Add,
     Save,
     Close,
+    ShowInFileManager(usize),
+    CopyPath(usize),
+    /// A row was dragged out of the window: hand the file to the system drag-and-drop.
+    DragOut(usize),
 }
 
 pub struct PlaylistModel<'a> {
@@ -190,6 +196,26 @@ fn row(ui: &mut Ui, i: usize, m: &PlaylistModel<'_>, actions: &mut Vec<PlaylistA
         actions.push(PlaylistAction::Play(i));
     }
 
+    match super::context_menu::file_menu(&resp) {
+        Some(FileAction::ShowInFileManager) => actions.push(PlaylistAction::ShowInFileManager(i)),
+        Some(FileAction::CopyPath) => actions.push(PlaylistAction::CopyPath(i)),
+        None => {}
+    }
+
+    // Dragged past the window edge: export the file (once per drag).
+    let tried = Id::new(("pl_drag_out", resp.id));
+    if resp.drag_started() {
+        ui.data_mut(|d| d.remove::<bool>(tried));
+    }
+    if resp.dragged()
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+        && !ui.ctx().content_rect().contains(pos)
+        && !ui.data(|d| d.get_temp::<bool>(tried).unwrap_or(false))
+    {
+        ui.data_mut(|d| d.insert_temp(tried, true));
+        actions.push(PlaylistAction::DragOut(i));
+    }
+
     // Drag to reorder.
     resp.dnd_set_drag_payload(i);
     if let Some(from) = resp.dnd_hover_payload::<usize>()
@@ -226,7 +252,7 @@ mod tests {
         let model = PlaylistModel { items: &items, current: Some(2), repeat: Repeat::Off, shuffle: false };
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
 
-        let mut frame = |events: Vec<egui::Event>| -> Vec<PlaylistAction> {
+        let frame = |events: Vec<egui::Event>| -> Vec<PlaylistAction> {
             ROW_RECTS.with(|r| r.borrow_mut().clear());
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut actions = Vec::new();
@@ -258,5 +284,92 @@ mod tests {
             "clicking × on row 2 should remove it"
         );
         assert!(!all.iter().any(|a| matches!(a, PlaylistAction::Play(_))), "single click must not play");
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        items: Vec<PathBuf>,
+        screen: Rect,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+            ctx.set_fonts(fonts);
+            let items = ["a.mp4", "b.mp4", "c.mp4"].iter().map(PathBuf::from).collect();
+            Self { ctx, items, screen: Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0)) }
+        }
+
+        fn frame(&self, events: Vec<egui::Event>) -> Vec<PlaylistAction> {
+            ROW_RECTS.with(|r| r.borrow_mut().clear());
+            let model = PlaylistModel { items: &self.items, current: Some(2), repeat: Repeat::Off, shuffle: false };
+            let input = egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                actions = playlist_panel(ui, self.screen, &model, 1.0);
+            });
+            out.textures_delta.clear();
+            actions
+        }
+    }
+
+    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }
+    }
+
+    /// Right-click on a row opens the file menu; its first item = show in file manager.
+    #[test]
+    fn row_context_menu() {
+        let h = Harness::new();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let row = ROW_RECTS.with(|r| r.borrow()[0]);
+        let at = egui::pos2(row.left() + 60.0, row.center().y);
+        let secondary = egui::PointerButton::Secondary;
+        let mut all = Vec::new();
+        all.extend(h.frame(vec![egui::Event::PointerMoved(at)]));
+        all.extend(h.frame(vec![button(at, secondary, true)]));
+        all.extend(h.frame(vec![button(at, secondary, false)]));
+        all.extend(h.frame(vec![]));
+        assert!(egui::Popup::is_any_open(&h.ctx), "right-click should open the menu");
+        // The menu opens at the pointer; its first row is just below/right of it.
+        let item = at + vec2(40.0, 14.0);
+        let primary = egui::PointerButton::Primary;
+        all.extend(h.frame(vec![egui::Event::PointerMoved(item)]));
+        all.extend(h.frame(vec![button(item, primary, true)]));
+        all.extend(h.frame(vec![button(item, primary, false)]));
+        all.extend(h.frame(vec![]));
+        assert!(
+            all.iter().any(|a| matches!(a, PlaylistAction::ShowInFileManager(0))),
+            "menu item should act on row 1, got {:?}",
+            all.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()
+        );
+    }
+
+    /// Dragging a row past the window edge asks for a system drag, once.
+    #[test]
+    fn drag_out_of_window() {
+        let h = Harness::new();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let row = ROW_RECTS.with(|r| r.borrow()[1]);
+        let start = egui::pos2(row.left() + 60.0, row.center().y);
+        let primary = egui::PointerButton::Primary;
+        let mut all = Vec::new();
+        all.extend(h.frame(vec![egui::Event::PointerMoved(start)]));
+        all.extend(h.frame(vec![button(start, primary, true)]));
+        // Inside the window: plain reorder drag.
+        for dx in [10.0, 30.0, 60.0] {
+            all.extend(h.frame(vec![egui::Event::PointerMoved(start + vec2(dx, 0.0))]));
+        }
+        assert!(!all.iter().any(|a| matches!(a, PlaylistAction::DragOut(_))), "no drag out inside the window");
+        // Past the right edge (Wayland keeps sending motion during the implicit grab).
+        for x in [1290.0, 1300.0, 1320.0] {
+            all.extend(h.frame(vec![egui::Event::PointerMoved(egui::pos2(x, start.y))]));
+        }
+        let outs = all.iter().filter(|a| matches!(a, PlaylistAction::DragOut(1))).count();
+        assert_eq!(outs, 1, "one drag-out request for row 2");
     }
 }

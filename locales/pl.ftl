@@ -84,6 +84,12 @@ empty-hint = Naciśnij O, aby otworzyć plik, lub Shift+O, aby otworzyć folder
 drop-append = Upuść, aby dodać do listy
 drop-play = Upuść, aby odtworzyć
 
+## Right-click menu
+
+menu-resize-to-video = Dopasuj okno do rozdzielczości wideo
+menu-show-in-file-manager = Pokaż w menedżerze plików
+menu-copy-path = Kopiuj ścieżkę
+
 ## File dialogs
 
 dialog-open-media = Otwórz plik
@@ -100,6 +106,10 @@ dialog-filter-all = Wszystkie pliki
 
 osd-play = Odtwarzanie
 osd-pause = Pauza
+osd-path-copied = Skopiowano ścieżkę
+# $width × $height in pixels
+osd-window-video-size = Okno: { $width }×{ $height } (rozdzielczość wideo)
+osd-window-video-size-capped = Okno: { $width }×{ $height } (zmniejszone, by zmieścić się na ekranie)
 # $sign is "+" or "−", $value is a number of seconds
 osd-seek = { $sign }{ $value } s
 osd-muted = Wyciszono

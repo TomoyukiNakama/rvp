@@ -15,6 +15,7 @@ use crate::player::{AudioDevice, GPU_16BIT, HwDec, PlayState, Player, SUBTITLE_E
 use crate::playlist::{AUDIO_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, VIDEO_EXTENSIONS};
 use crate::render::{VideoPaint, VideoRenderer};
 use crate::theme::{self, color, motion, size};
+use crate::ui::context_menu::{self, ContextAction};
 use crate::ui::controls::{self, ControlsModel};
 use crate::ui::about::{self as about_ui, AboutState};
 use crate::ui::playlist_panel::{self, PlaylistAction, PlaylistModel};
@@ -370,6 +371,27 @@ impl RvpApp {
             PlaylistAction::Add => self.open_dialog(ctx, DialogKind::Append),
             PlaylistAction::Save => self.save_playlist_dialog(ctx),
             PlaylistAction::Close => self.show_playlist = false,
+            PlaylistAction::ShowInFileManager(i) => {
+                if let Some(path) = self.playlist.items().get(i) {
+                    crate::reveal::show_in_file_manager(path);
+                }
+            }
+            PlaylistAction::CopyPath(i) => {
+                if let Some(path) = self.playlist.items().get(i) {
+                    ctx.copy_text(path.to_string_lossy().into_owned());
+                    self.show_osd(ctx, t!("osd-path-copied"), false);
+                }
+            }
+            PlaylistAction::DragOut(i) => {
+                let Some(path) = self.playlist.items().get(i).cloned() else { return };
+                if crate::wayland_dnd::start_drag_out(&[path]) {
+                    // The compositor owns the pointer now: end egui's reorder drag, and
+                    // inject the button release it will never see.
+                    egui::DragAndDrop::clear_payload(ctx);
+                    ctx.stop_dragging();
+                    self.inject_release = true;
+                }
+            }
         }
     }
 
@@ -866,6 +888,45 @@ impl RvpApp {
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
     }
 
+    /// Right-click menu: window = the video's display resolution (1 video pixel = 1 screen
+    /// pixel), shrunk to 90% of the monitor if it doesn't fit. Leaves fullscreen/maximized.
+    fn resize_to_video(&mut self, ctx: &egui::Context) {
+        let Some(frame) = &self.current else { return };
+        // Display size: keep the coded height, stretch the width by the sample aspect.
+        let h = frame.height as f32;
+        let w = (h * frame.display_aspect()).round();
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        let ppp = ctx.pixels_per_point();
+        let mut target = egui::vec2(w / ppp, h / ppp);
+        let mut capped = false;
+        if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+            let scale = (monitor.x * 0.9 / target.x).min(monitor.y * 0.9 / target.y);
+            if scale < 1.0 {
+                target *= scale;
+                capped = true;
+            }
+        }
+        let target = target.round();
+        let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
+        if fullscreen == Some(true) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        if maximized == Some(true) {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
+        log::debug!("resize to video {w}×{h} → {target:?} pt (ppp {ppp}, capped {capped})");
+        let (pw, ph) = ((target.x * ppp).round().to_string(), (target.y * ppp).round().to_string());
+        let text = if capped {
+            t!("osd-window-video-size-capped", width = pw, height = ph)
+        } else {
+            t!("osd-window-video-size", width = pw, height = ph)
+        };
+        self.show_osd(ctx, text, false);
+    }
+
     /// Subtitle files attach to the current video; everything else replaces the
     /// playlist (or is appended while the playlist panel is open).
     fn handle_dropped(&mut self, ctx: &egui::Context, dropped: Vec<PathBuf>) {
@@ -1119,6 +1180,7 @@ impl eframe::App for RvpApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::debug_shot::maybe_right_click(ctx, raw_input);
         if std::mem::take(&mut self.inject_release) {
             let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
             raw_input.events.push(egui::Event::PointerButton {
@@ -1167,6 +1229,8 @@ impl eframe::App for RvpApp {
         // Background interaction: click to play/pause, drag to move the window,
         // double-click for fullscreen. The first click of a double-click has already
         // toggled pause, so the second one toggles it back (same as mpv).
+        // A click that only dismisses an open menu doesn't toggle pause.
+        let menu_was_open = egui::Popup::is_any_open(&ctx);
         let bg = ui.interact(window, Id::new("window_bg"), Sense::click_and_drag());
         if bg.double_clicked() {
             Self::toggle_fullscreen(&ctx);
@@ -1174,7 +1238,7 @@ impl eframe::App for RvpApp {
                 p.toggle_pause();
             }
             self.osd = None;
-        } else if bg.clicked() {
+        } else if bg.clicked() && !menu_was_open {
             if let Some(p) = self.player.as_mut() {
                 p.toggle_pause();
                 let text = t!(if p.state() == PlayState::Playing { "osd-play" } else { "osd-pause" });
@@ -1183,6 +1247,27 @@ impl eframe::App for RvpApp {
         } else if bg.drag_started() && !fullscreen {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             self.inject_release = true;
+        }
+        // Right-click menu.
+        let current_path = self.playlist.current().map(Path::to_path_buf);
+        let menu_state = context_menu::MenuState {
+            has_file: current_path.is_some(),
+            has_video: self.current.is_some() && !audio_only,
+        };
+        match context_menu::context_menu(&bg, menu_state) {
+            Some(ContextAction::ResizeToVideo) => self.resize_to_video(&ctx),
+            Some(ContextAction::ShowInFileManager) => {
+                if let Some(path) = &current_path {
+                    crate::reveal::show_in_file_manager(path);
+                }
+            }
+            Some(ContextAction::CopyPath) => {
+                if let Some(path) = &current_path {
+                    ctx.copy_text(path.to_string_lossy().into_owned());
+                    self.show_osd(&ctx, t!("osd-path-copied"), false);
+                }
+            }
+            None => {}
         }
         // Mouse wheel over the video adjusts volume (one notch ≈ 5%).
         if bg.hovered() && self.player.is_some() {
@@ -1373,12 +1458,16 @@ fn paint_subtitle(ui: &egui::Ui, text: &str, video: Rect, window: Rect, bar: Rec
 
 /// Hooks up Wayland drag-and-drop when running on Wayland.
 fn start_wayland_dnd(cc: &eframe::CreationContext<'_>) -> Option<Receiver<crate::wayland_dnd::DndEvent>> {
-    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     let handle = cc.display_handle().ok()?;
     let RawDisplayHandle::Wayland(wl) = handle.as_raw() else { return None };
+    let surface = match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(w)) => Some(w.surface),
+        _ => None,
+    };
     let (tx, rx) = unbounded();
-    // SAFETY: the display belongs to the main window, which lives as long as the app.
-    match unsafe { crate::wayland_dnd::start(wl.display, tx, cc.egui_ctx.clone()) } {
+    // SAFETY: display and surface belong to the main window, which lives as long as the app.
+    match unsafe { crate::wayland_dnd::start(wl.display, surface, tx, cc.egui_ctx.clone()) } {
         Ok(()) => Some(rx),
         Err(e) => {
             log::warn!("wayland drag-and-drop unavailable: {e:#}");

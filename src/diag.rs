@@ -6,7 +6,8 @@
 //! - panics are written to the log with a backtrace;
 //! - a watchdog thread notices when the UI thread stops producing frames even
 //!   though a repaint was requested, and logs the app state together with
-//!   backtraces of the UI and drag-and-drop threads.
+//!   backtraces of the UI and drag-and-drop threads. Recovery itself is in the patched
+//!   winit (third_party/winit-0.30.13: redraw after a withheld frame callback times out).
 //!
 //! The state dir is `~/.local/state/rvp/` (Flatpak: `~/.var/app/<id>/.local/state/rvp/`).
 
@@ -25,6 +26,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 const IDLE_PROBE_AFTER: Duration = Duration::from_secs(2);
 /// No frame this long after the watchdog's repaint request = stalled.
 const STALL_AFTER: Duration = Duration::from_secs(5);
+/// While stalled, request a repaint this often.
+const RETRY_EVERY: Duration = Duration::from_secs(1);
 
 pub fn log_path() -> Option<PathBuf> {
     let dirs = directories::ProjectDirs::from("", "", "rvp")?;
@@ -161,6 +164,8 @@ pub fn start_watchdog(ctx: egui::Context) {
     let spawned = std::thread::Builder::new().name("rvp-watchdog".into()).spawn(move || {
         let mut stalled_since: Option<u64> = None;
         let mut probe_at: Option<u64> = None;
+        let mut last_retry = 0;
+        let mut kicks = 0u32;
         loop {
             std::thread::sleep(CHECK_EVERY);
             let now = now_ms();
@@ -170,6 +175,12 @@ pub fn start_watchdog(ctx: egui::Context) {
                     log::warn!("watchdog: UI recovered after {:.1} s without frames", (last - since) as f64 / 1000.0);
                     stalled_since = None;
                     probe_at = None;
+                    kicks = 0;
+                } else if now - last_retry >= RETRY_EVERY.as_millis() as u64 {
+                    // Keep asking for frames: the patched winit redraws once a frame
+                    // callback has been withheld for 1 s, but only when something wakes it.
+                    last_retry = now;
+                    ctx.request_repaint();
                 }
                 continue;
             }
@@ -180,6 +191,8 @@ pub fn start_watchdog(ctx: egui::Context) {
                     report_stall(now - last);
                     stalled_since = Some(last);
                     probe_at = None;
+                    last_retry = now;
+                    kick(&mut kicks, &ctx);
                 }
                 Some(_) => {}
                 None if now - last >= IDLE_PROBE_AFTER.as_millis() as u64 => {
@@ -194,6 +207,17 @@ pub fn start_watchdog(ctx: egui::Context) {
     if let Err(e) = spawned {
         log::warn!("watchdog not started: {e}");
     }
+}
+
+/// Diagnostic, once per stall: commits the window surface with a frame callback of our
+/// own (`wayland_dnd::kick_surface`); when the compositor answers it is logged, which
+/// tells whether it withholds frame callbacks.
+fn kick(kicks: &mut u32, ctx: &egui::Context) {
+    *kicks += 1;
+    if crate::wayland_dnd::kick_surface() {
+        log::warn!("watchdog: committed the window surface (diagnostic)");
+    }
+    ctx.request_repaint();
 }
 
 fn report_stall(since_ms: u64) {

@@ -84,6 +84,12 @@ empty-hint = Tekan O untuk membuka berkas, Shift+O untuk membuka folder
 drop-append = Jatuhkan untuk menambah ke daftar putar
 drop-play = Jatuhkan untuk memutar
 
+## Right-click menu
+
+menu-resize-to-video = Ubah ukuran jendela ke resolusi video
+menu-show-in-file-manager = Tampilkan di pengelola berkas
+menu-copy-path = Salin jalur
+
 ## File dialogs
 
 dialog-open-media = Buka berkas
@@ -100,6 +106,10 @@ dialog-filter-all = Semua berkas
 
 osd-play = Putar
 osd-pause = Jeda
+osd-path-copied = Jalur disalin
+# $width × $height in pixels
+osd-window-video-size = Jendela: { $width }×{ $height } (resolusi video)
+osd-window-video-size-capped = Jendela: { $width }×{ $height } (diperkecil agar muat di layar)
 # $sign is "+" or "−", $value is a number of seconds
 osd-seek = { $sign }{ $value } d
 osd-muted = Dibisukan

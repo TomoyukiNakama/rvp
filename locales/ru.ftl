@@ -84,6 +84,12 @@ empty-hint = Нажмите O, чтобы открыть файл, или Shift+
 drop-append = Отпустите, чтобы добавить в плейлист
 drop-play = Отпустите, чтобы воспроизвести
 
+## Right-click menu
+
+menu-resize-to-video = Подогнать окно под разрешение видео
+menu-show-in-file-manager = Показать в файловом менеджере
+menu-copy-path = Копировать путь
+
 ## File dialogs
 
 dialog-open-media = Открыть файл
@@ -100,6 +106,10 @@ dialog-filter-all = Все файлы
 
 osd-play = Воспроизведение
 osd-pause = Пауза
+osd-path-copied = Путь скопирован
+# $width × $height in pixels
+osd-window-video-size = Окно: { $width }×{ $height } (разрешение видео)
+osd-window-video-size-capped = Окно: { $width }×{ $height } (уменьшено под размер экрана)
 # $sign is "+" or "−", $value is a number of seconds
 osd-seek = { $sign }{ $value } с
 osd-muted = Звук выключен

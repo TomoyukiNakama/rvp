@@ -83,6 +83,12 @@ empty-hint = 按 O 打开文件，按 Shift+O 打开文件夹
 drop-append = 松开以添加到播放列表
 drop-play = 松开以播放
 
+## Right-click menu
+
+menu-resize-to-video = 将窗口调整为视频分辨率
+menu-show-in-file-manager = 在文件管理器中显示
+menu-copy-path = 复制路径
+
 ## File dialogs
 
 dialog-open-media = 打开文件
@@ -99,6 +105,10 @@ dialog-filter-all = 所有文件
 
 osd-play = 播放
 osd-pause = 暂停
+osd-path-copied = 已复制路径
+# $width × $height in pixels
+osd-window-video-size = 窗口：{ $width }×{ $height }（视频分辨率）
+osd-window-video-size-capped = 窗口：{ $width }×{ $height }（已缩小以适应屏幕）
 osd-seek = { $sign }{ $value } 秒
 osd-muted = 已静音
 osd-speed = 速度 { $speed }

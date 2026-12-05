@@ -83,6 +83,12 @@ empty-hint = Nhấn O để mở tệp, Shift+O để mở thư mục
 drop-append = Thả để thêm vào danh sách phát
 drop-play = Thả để phát
 
+## Right-click menu
+
+menu-resize-to-video = Đổi kích thước cửa sổ theo độ phân giải video
+menu-show-in-file-manager = Hiện trong trình quản lý tệp
+menu-copy-path = Sao chép đường dẫn
+
 ## File dialogs
 
 dialog-open-media = Mở tệp
@@ -99,6 +105,10 @@ dialog-filter-all = Tất cả tệp
 
 osd-play = Phát
 osd-pause = Tạm dừng
+osd-path-copied = Đã sao chép đường dẫn
+# $width × $height in pixels
+osd-window-video-size = Cửa sổ: { $width }×{ $height } (độ phân giải video)
+osd-window-video-size-capped = Cửa sổ: { $width }×{ $height } (thu nhỏ cho vừa màn hình)
 osd-seek = { $sign }{ $value } giây
 osd-muted = Đã tắt tiếng
 osd-speed = Tốc độ { $speed }

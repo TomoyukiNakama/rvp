@@ -9,6 +9,7 @@ mod diag;
 mod fonts;
 mod player;
 mod playlist;
+mod reveal;
 mod render;
 mod theme;
 mod ui;

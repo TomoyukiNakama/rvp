@@ -83,6 +83,12 @@ empty-hint = O でファイル、Shift+O でフォルダを開けます
 drop-append = ドロップしてプレイリストに追加
 drop-play = ドロップして再生
 
+## Right-click menu
+
+menu-resize-to-video = 動画の解像度に合わせてウインドウをリサイズ
+menu-show-in-file-manager = ファイラーで開く
+menu-copy-path = パスをコピー
+
 ## File dialogs
 
 dialog-open-media = ファイルを開く
@@ -99,6 +105,10 @@ dialog-filter-all = すべてのファイル
 
 osd-play = 再生
 osd-pause = 一時停止
+osd-path-copied = パスをコピーしました
+# $width × $height in pixels
+osd-window-video-size = ウインドウ：{ $width }×{ $height }（動画の解像度）
+osd-window-video-size-capped = ウインドウ：{ $width }×{ $height }（画面に収まるよう縮小）
 osd-seek = { $sign }{ $value }秒
 osd-muted = ミュート
 osd-speed = 速度 { $speed }

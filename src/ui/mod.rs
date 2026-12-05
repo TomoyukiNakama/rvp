@@ -1,4 +1,5 @@
 pub mod about;
+pub mod context_menu;
 pub mod controls;
 pub mod language;
 pub mod playlist_panel;

@@ -84,6 +84,12 @@ empty-hint = Pressione O para abrir um arquivo, Shift+O para abrir uma pasta
 drop-append = Solte para adicionar à lista
 drop-play = Solte para reproduzir
 
+## Right-click menu
+
+menu-resize-to-video = Redimensionar a janela para a resolução do vídeo
+menu-show-in-file-manager = Mostrar no gerenciador de arquivos
+menu-copy-path = Copiar caminho
+
 ## File dialogs
 
 dialog-open-media = Abrir arquivo
@@ -100,6 +106,10 @@ dialog-filter-all = Todos os arquivos
 
 osd-play = Reproduzir
 osd-pause = Pausa
+osd-path-copied = Caminho copiado
+# $width × $height in pixels
+osd-window-video-size = Janela: { $width }×{ $height } (resolução do vídeo)
+osd-window-video-size-capped = Janela: { $width }×{ $height } (reduzida para caber na tela)
 # $sign is "+" or "−", $value is a number of seconds
 osd-seek = { $sign }{ $value } s
 osd-muted = Sem som
