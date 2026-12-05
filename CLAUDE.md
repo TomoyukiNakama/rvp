@@ -63,6 +63,8 @@ Spec and roadmap: `SPEC.md` (Japanese). Phases are listed in SPEC §6; keep SPEC
   `video.wgsl` does Y'CbCr→RGB and the rounded-corner SDF mask (premultiplied alpha). Colour math mirrored in `color_params` + tests.
   WGSL gotcha: `layout` is a reserved word.
 - `app.rs` — `eframe::App`: input, playlist/auto-advance, resume, debounced config save, layout of chrome over the video.
+- Playlist panel follows the playing entry (`ScrollMemo` in `ui/playlist_panel.rs`): on open (a gap in drawn frames)
+  or when `current` changes, scroll it to the centre only if not fully visible.
 - `playlist.rs` — pure model (next/prev, repeat Off/All/One, shuffle order, natural sort, folder expansion). Unit-tested.
   M3U/M3U8: `expand` turns playlist files into their entries (HLS manifests with `#EXT-X-` stay media); `write_m3u`
   saves (panel button / Ctrl+S, entries under the playlist's folder are written relative).

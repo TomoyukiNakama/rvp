@@ -38,6 +38,23 @@ pub struct PlaylistModel<'a> {
 
 const ROW_HEIGHT: f32 = 38.0;
 
+/// Remembered between frames to bring the playing entry into view when the panel opens
+/// or the playing entry changes (and only then, so the user's own scrolling stays).
+#[derive(Clone, Copy)]
+struct ScrollMemo {
+    /// Last frame the panel was drawn (a gap = it was closed).
+    frame: u64,
+    current: Option<usize>,
+    offset: f32,
+}
+
+/// New scroll offset showing row `row` (centred), or `None` when it is fully visible.
+fn reveal_offset(row: usize, row_pitch: f32, offset: f32, view_h: f32) -> Option<f32> {
+    let top = row as f32 * row_pitch;
+    let bottom = top + ROW_HEIGHT;
+    (top < offset || bottom > offset + view_h).then(|| (top - (view_h - ROW_HEIGHT) / 2.0).max(0.0))
+}
+
 pub fn panel_rect(window: Rect) -> Rect {
     let inset = size::CONTROLBAR_INSET;
     let width = (window.width() * 0.4).clamp(260.0, 360.0);
@@ -60,6 +77,12 @@ pub fn playlist_panel(ui: &mut Ui, window: Rect, m: &PlaylistModel<'_>, alpha: f
         return actions;
     }
     let rect = panel_rect(window);
+    let memo_id = Id::new("pl_scroll_memo");
+    let frame_nr = ui.ctx().cumulative_frame_nr();
+    let memo = ui.data(|d| d.get_temp::<ScrollMemo>(memo_id));
+    let opened = memo.is_none_or(|mm| mm.frame + 1 < frame_nr);
+    let reveal = m.current.filter(|_| opened || memo.is_some_and(|mm| mm.current != m.current));
+    let mut offset = memo.map_or(0.0, |mm| mm.offset);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
     child.multiply_opacity(alpha);
     let ui = &mut child;
@@ -124,12 +147,21 @@ pub fn playlist_panel(ui: &mut Ui, window: Rect, m: &PlaylistModel<'_>, alpha: f
                 return;
             }
 
-            ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, m.items.len(), |ui, range| {
+            let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+            if let Some(cur) = reveal {
+                let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                if let Some(y) = reveal_offset(cur, pitch, offset, ui.available_height()) {
+                    area = area.vertical_scroll_offset(y);
+                }
+            }
+            let out = area.show_rows(ui, ROW_HEIGHT, m.items.len(), |ui, range| {
                 for i in range {
                     row(ui, i, m, &mut actions);
                 }
             });
+            offset = out.state.offset.y;
         });
+    ui.data_mut(|d| d.insert_temp(memo_id, ScrollMemo { frame: frame_nr, current: m.current, offset }));
 
     actions
 }
@@ -371,5 +403,47 @@ mod tests {
         }
         let outs = all.iter().filter(|a| matches!(a, PlaylistAction::DragOut(1))).count();
         assert_eq!(outs, 1, "one drag-out request for row 2");
+    }
+
+    #[test]
+    fn reveal_offset_only_when_hidden() {
+        let pitch = ROW_HEIGHT + 4.0;
+        // Row 2 is inside a 400 px view at offset 0: leave it.
+        assert_eq!(reveal_offset(2, pitch, 0.0, 400.0), None);
+        // Row 50 is below: centre it.
+        let y = reveal_offset(50, pitch, 0.0, 400.0).unwrap();
+        let top = 50.0 * pitch;
+        assert!(y < top && top + ROW_HEIGHT < y + 400.0, "row 50 visible after scrolling to {y}");
+        assert!(((top - y) - (400.0 - ROW_HEIGHT) / 2.0).abs() < 0.01, "centred");
+        // Row 0 while scrolled down: back to the top, not negative.
+        assert_eq!(reveal_offset(0, pitch, 500.0, 400.0), Some(0.0));
+        // Partly cut off at the bottom counts as hidden.
+        assert!(reveal_offset(9, pitch, 0.0, 9.0 * pitch + 10.0).is_some());
+    }
+
+    /// The playing entry far down (after it changed) is scrolled into view.
+    #[test]
+    fn opens_scrolled_to_current() {
+        let mut h = Harness::new();
+        h.items = (0..200).map(|i| PathBuf::from(format!("{i}.mp4"))).collect();
+        let memo = |h: &Harness| h.ctx.data(|d| d.get_temp::<ScrollMemo>(Id::new("pl_scroll_memo"))).unwrap();
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        // The harness plays row 3, visible at the top: no scrolling.
+        assert_eq!(memo(&h).offset, 0.0);
+
+        // The playing entry changes to one far down (next/previous, auto-advance …).
+        let model = PlaylistModel { items: &h.items, current: Some(150), repeat: Repeat::Off, shuffle: false };
+        let input = || egui::RawInput { screen_rect: Some(h.screen), ..Default::default() };
+        for _ in 0..3 {
+            let mut out = h.ctx.run_ui(input(), |ui| {
+                playlist_panel(ui, h.screen, &model, 1.0);
+            });
+            out.textures_delta.clear();
+        }
+        let pitch = ROW_HEIGHT + h.ctx.global_style().spacing.item_spacing.y;
+        let top = 150.0 * pitch - memo(&h).offset;
+        assert!(top >= 0.0 && top + ROW_HEIGHT <= panel_rect(h.screen).height(), "row 151 shown (at {top})");
     }
 }
