@@ -45,3 +45,7 @@ opt-level = 3
 
 [dev-dependencies]
 fluent-syntax = "0.12.0"
+
+# winit with a time-out for withheld Wayland frame callbacks (see third_party/winit-0.30.13/RVP-PATCH.md).
+[patch.crates-io]
+winit = { path = "third_party/winit-0.30.13" }
